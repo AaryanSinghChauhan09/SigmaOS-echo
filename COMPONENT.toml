@@ -1,0 +1,17 @@
+[component]
+name = "SigmaOS-echo"
+tier = 2
+stability = "stable"
+language = "rust"
+license = "GPL-3.0-or-later"
+description = "echo(1)-compatible text output with escape handling"
+upstream = []
+
+[contract]
+provides = ["echo"]
+depends_on = []
+
+[maturity]
+status = "Implemented"
+test_evidence = "6 integration tests; output verified vs GNU echo"
+next_milestone = "Maintained"
