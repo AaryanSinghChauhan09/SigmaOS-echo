@@ -1,163 +1,160 @@
 //! echo — display arguments, optionally interpreting backslash escapes.
+//! Faithful port of GNU coreutils echo.c (byte-oriented).
 #![forbid(unsafe_code)]
 
-/// Options extracted from leading operands (GNU echo rules).
-#[derive(Debug, Default)]
-pub struct Opts {
-    pub newline: bool,
-    pub escapes: bool,
+/// Result of scanning leading option operands.
+pub struct Scan {
+    /// index of first non-option operand
+    pub first_operand: usize,
+    /// -n seen
+    pub display_return: bool,
+    /// -e/-E state (do_v9 in C)
+    pub do_v9: bool,
 }
 
-/// Parse leading -n/-e/-E operands. `--` is NOT special to echo; it is a
-/// literal operand that stops option scanning like any other string.
-pub fn parse_opts(args: &[String]) -> (Opts, &[String]) {
-    let mut o = Opts {
-        newline: true,
-        escapes: false,
-    };
+/// The C option scan: while arg starts with '-' and every following char
+/// is e/E/n, consume it.  "-" or any invalid char stops scanning
+/// (goto just_echo) leaving the arg as a literal operand.
+pub fn scan_options(args: &[Vec<u8>]) -> Scan {
+    let mut display_return = true;
+    let mut do_v9 = false;
     let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        // An operand is an option iff it is '-' followed by one or more
-        // of 'n', 'e', 'E' only (e.g. -n, -eE, -nee are all options).
-        let is_opt = a.len() > 1
-            && a.starts_with('-')
-            && a[1..].chars().all(|c| matches!(c, 'n' | 'e' | 'E'));
-        if !is_opt {
+    while i < args.len() && args[i].first() == Some(&b'-') {
+        let temp = &args[i][1..];
+        if temp.is_empty() || !temp.iter().all(|c| matches!(c, b'e' | b'E' | b'n')) {
             break;
         }
-        for c in a[1..].chars() {
+        for &c in temp {
             match c {
-                'n' => o.newline = false,
-                'e' => o.escapes = true,
-                'E' => o.escapes = false,
+                b'e' => do_v9 = true,
+                b'E' => do_v9 = false,
+                b'n' => display_return = false,
                 _ => unreachable!(),
             }
         }
         i += 1;
     }
-    (o, &args[i..])
+    Scan {
+        first_operand: i,
+        display_return,
+        do_v9,
+    }
 }
 
-/// Interpret backslash escapes; `stop` set when `\c` truncates output.
-fn unescape_tracked(s: &str, stop: &mut bool) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+fn hextobin(c: u8) -> u8 {
+    match c {
+        b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
+        _ => c - b'0',
+    }
+}
+
+fn is_xdigit(c: u8) -> bool {
+    c.is_ascii_hexdigit()
+}
+
+/// Escape-process one operand per echo.c lines 197-260.
+/// Returns (bytes, stop_all) — stop_all set by \c.
+fn unescape_arg(s: &[u8], out: &mut Vec<u8>) -> bool {
     let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'\\' || i + 1 >= b.len() {
-            out.push(b[i]);
-            i += 1;
-            continue;
-        }
+    while i < s.len() {
+        let c = s[i];
         i += 1;
-        match b[i] {
-            b'c' => {
-                *stop = true;
-                return out;
-            }
-            b'a' => {
-                out.push(7);
-                i += 1;
-            }
-            b'b' => {
-                out.push(8);
-                i += 1;
-            }
-            b'e' | b'E' => {
-                out.push(27);
-                i += 1;
-            }
-            b'f' => {
-                out.push(12);
-                i += 1;
-            }
-            b'n' => {
-                out.push(b'\n');
-                i += 1;
-            }
-            b'r' => {
-                out.push(b'\r');
-                i += 1;
-            }
-            b't' => {
-                out.push(b'\t');
-                i += 1;
-            }
-            b'v' => {
-                out.push(11);
-                i += 1;
-            }
-            b'\\' => {
-                out.push(b'\\');
-                i += 1;
-            }
-            b'0'..=b'7' => {
-                // \0NNN: '0' then up to 3 octal digits; \NNN (N=1-7): up to 3 digits.
-                let lead_zero = b[i] == b'0';
-                let mut val: u32 = 0;
-                let mut n = 0;
-                let max = if lead_zero { 4 } else { 3 };
-                while n < max && i < b.len() && (b'0'..=b'7').contains(&b[i]) {
-                    val = val * 8 + (b[i] - b'0') as u32;
+        if c == b'\\' && i < s.len() {
+            let mut c = s[i];
+            i += 1;
+            match c {
+                b'a' => c = 7,
+                b'b' => c = 8,
+                b'c' => return true,
+                b'e' => c = 27,
+                b'f' => c = 12,
+                b'n' => c = b'\n',
+                b'r' => c = b'\r',
+                b't' => c = b'\t',
+                b'v' => c = 11,
+                b'x' => {
+                    if i >= s.len() || !is_xdigit(s[i]) {
+                        // not_an_escape: print '\\' then c ('x')
+                        out.push(b'\\');
+                        out.push(b'x');
+                        continue;
+                    }
+                    let mut v = hextobin(s[i]);
                     i += 1;
-                    n += 1;
+                    if i < s.len() && is_xdigit(s[i]) {
+                        v = v * 16 + hextobin(s[i]);
+                        i += 1;
+                    }
+                    c = v;
                 }
-                out.push(val as u8);
-            }
-            b'x' => {
-                i += 1;
-                let mut val: u32 = 0;
-                let mut n = 0;
-                while n < 2 && i < b.len() && b[i].is_ascii_hexdigit() {
-                    val = val * 16 + (b[i] as char).to_digit(16).unwrap();
-                    i += 1;
-                    n += 1;
+                b'0'..=b'7' => {
+                    // \0NNN: '0' case consumed one octal digit via fallthrough;
+                    // \1-\7 start with this digit.  Up to 2 more octal digits.
+                    let mut v: u16 = if c == b'0' {
+                        // C: c=0; if next is octal, c=*s++ then fallthrough
+                        if i < s.len() && (b'0'..=b'7').contains(&s[i]) {
+                            let d = s[i];
+                            i += 1;
+                            (d - b'0') as u16
+                        } else {
+                            out.push(0);
+                            continue;
+                        }
+                    } else {
+                        (c - b'0') as u16
+                    };
+                    for _ in 0..2 {
+                        if i < s.len() && (b'0'..=b'7').contains(&s[i]) {
+                            v = v * 8 + (s[i] - b'0') as u16;
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    out.push(v as u8);
+                    continue;
                 }
-                if n == 0 {
+                b'\\' => {}
+                _ => {
                     out.push(b'\\');
-                    out.push(b'x');
-                } else {
-                    out.push(val as u8);
+                    out.push(c);
+                    continue;
                 }
             }
-            _ => {
-                out.push(b'\\');
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-/// Render echo output for `args` into `out`. Returns bytes written.
-pub fn render(args: &[String], out: &mut dyn std::io::Write) -> std::io::Result<usize> {
-    let (opts, rest) = parse_opts(args);
-    let mut data = Vec::new();
-    let mut stop = false;
-    for (idx, a) in rest.iter().enumerate() {
-        if stop {
-            break;
-        }
-        if idx > 0 {
-            data.push(b' ');
-        }
-        if opts.escapes {
-            data.extend_from_slice(&unescape_tracked(a, &mut stop));
+            out.push(c);
         } else {
-            data.extend_from_slice(a.as_bytes());
+            out.push(c);
         }
     }
-    if opts.newline && !stop {
-        data.push(b'\n');
-    }
-    out.write_all(&data)?;
-    out.flush()?;
-    Ok(data.len())
+    false
 }
 
-/// Interpret backslash escapes in `s` (public helper for tests).
-pub fn unescape(s: &str) -> Vec<u8> {
-    unescape_tracked(s, &mut false)
+/// Render the full echo output for `args` (operands after option scan)
+/// into `out`.  `posixly_correct` forces escape interpretation.
+pub fn render(
+    args: &[Vec<u8>],
+    display_return: bool,
+    do_v9: bool,
+    posixly_correct: bool,
+    out: &mut Vec<u8>,
+) {
+    let v9 = do_v9 || posixly_correct;
+    let mut first = true;
+    for a in args {
+        if !first {
+            out.push(b' ');
+        }
+        first = false;
+        if v9 {
+            if unescape_arg(a, out) {
+                return; // \c: no further output, no newline
+            }
+        } else {
+            out.extend_from_slice(a);
+        }
+    }
+    if display_return {
+        out.push(b'\n');
+    }
 }
