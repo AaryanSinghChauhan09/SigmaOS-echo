@@ -24,3 +24,7 @@ cargo fmt --check
 ## Component notes
 
 - echo(1)-compatible text output with escape handling
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-echo-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
