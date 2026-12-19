@@ -1,6 +1,6 @@
 ---
 name: sigmaos-echo-maintenance
-description: Maintain SigmaOS-echo (system): echo(1)-compatible text output with escape handling
+description: "Maintain SigmaOS-echo (system): echo(1)-compatible text output with escape handling"
 ---
 
 # SigmaOS-echo Maintenance & Parity Skill
