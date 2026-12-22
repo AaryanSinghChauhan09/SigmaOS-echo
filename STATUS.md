@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  echo
+- Provides:  `echo`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
